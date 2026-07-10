@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Uptime Monitor</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="min-h-screen bg-slate-950 text-slate-100">
+  <main class="mx-auto max-w-6xl px-4 py-8 sm:px-6 lg:px-8">
+    <header class="mb-8 flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
+      <div>
+        <p class="text-sm font-semibold uppercase tracking-[0.22em] text-cyan-400">Service health</p>
+        <h1 class="mt-1 text-3xl font-bold tracking-tight">Uptime Monitor</h1>
+        <p class="mt-2 text-sm text-slate-400">Target status refreshes automatically every 10 seconds.</p>
+      </div>
+      <p id="refresh-status" class="text-sm text-slate-400" aria-live="polite">Loading targets...</p>
+    </header>
+
+    <section class="rounded-xl border border-slate-800 bg-slate-900 p-5 shadow-xl shadow-black/20">
+      <form id="add-target-form" class="flex flex-col gap-3 sm:flex-row" novalidate>
+        <label class="sr-only" for="target-url">Target URL</label>
+        <input id="target-url" name="url" type="url" required placeholder="https://example.com"
+          class="min-w-0 flex-1 rounded-lg border border-slate-700 bg-slate-950 px-4 py-2.5 text-slate-100 outline-none placeholder:text-slate-500 focus:border-cyan-400 focus:ring-2 focus:ring-cyan-400/30" />
+        <button id="add-button" type="submit" class="rounded-lg bg-cyan-500 px-5 py-2.5 font-semibold text-slate-950 transition hover:bg-cyan-400 disabled:cursor-not-allowed disabled:opacity-60">Add URL</button>
+      </form>
+      <p id="form-message" class="mt-3 hidden text-sm" role="alert" aria-live="polite"></p>
+    </section>
+
+    <section class="mt-6 overflow-hidden rounded-xl border border-slate-800 bg-slate-900 shadow-xl shadow-black/20">
+      <div class="overflow-x-auto">
+        <table class="w-full min-w-[650px] text-left text-sm">
+          <thead class="border-b border-slate-800 bg-slate-900/80 text-xs uppercase tracking-wider text-slate-400">
+            <tr><th class="px-5 py-4">Target URL</th><th class="px-5 py-4">Status</th><th class="px-5 py-4">HTTP code</th><th class="px-5 py-4">Latency</th></tr>
+          </thead>
+          <tbody id="targets-body" class="divide-y divide-slate-800"></tbody>
+        </table>
+      </div>
+      <div id="empty-state" class="hidden px-5 py-12 text-center text-slate-400">No targets registered yet. Add a URL to begin monitoring.</div>
+    </section>
+  </main>
+
+  <script>
+    const API_BASE_URL = 'http://localhost:8080';
+    const TARGETS_ENDPOINT = `${API_BASE_URL}/api/targets`;
+    const form = document.getElementById('add-target-form');
+    const urlInput = document.getElementById('target-url');
+    const addButton = document.getElementById('add-button');
+    const formMessage = document.getElementById('form-message');
+    const targetsBody = document.getElementById('targets-body');
+    const emptyState = document.getElementById('empty-state');
+    const refreshStatus = document.getElementById('refresh-status');
+
+    function valueOf(object, ...keys) {
+      for (const key of keys) if (object && object[key] !== undefined && object[key] !== null) return object[key];
+      return null;
+    }
+
+    function normalizeTarget(target) {
+      const metric = target.latest_metric || target.latestMetric || target.metric || target.latest || {};
+      // FIX: Added snake_case keys based on backend JSON response
+      const statusCode = valueOf(metric, 'status_code', 'statusCode', 'statuscode') ?? valueOf(target, 'status_code', 'statusCode', 'statuscode');
+      const latencyMs = valueOf(metric, 'latency_ms', 'latencyMs', 'latencyms') ?? valueOf(target, 'latency_ms', 'latencyMs', 'latencyms');
+      const isUp = valueOf(metric, 'is_up', 'isUp', 'isup') ?? valueOf(target, 'is_up', 'isUp', 'isup') ?? (Number(statusCode) >= 200 && Number(statusCode) < 400);
+      return { url: valueOf(target, 'url') || 'Unknown URL', statusCode, latencyMs, isUp: Boolean(isUp) };
+    }
+
+    function showMessage(message, type) {
+      formMessage.textContent = message;
+      formMessage.className = `mt-3 text-sm ${type === 'error' ? 'text-red-400' : 'text-emerald-400'}`;
+    }
+
+    function renderTargets(payload) {
+      const targets = Array.isArray(payload) ? payload : (payload.targets || payload.data || []);
+      targetsBody.replaceChildren();
+      emptyState.classList.toggle('hidden', targets.length !== 0);
+      for (const rawTarget of targets) {
+        const target = normalizeTarget(rawTarget);
+        const row = document.createElement('tr');
+        row.className = 'transition hover:bg-slate-800/50';
+        const badge = target.isUp
+          ? '<span class="inline-flex rounded-full bg-emerald-400 px-2.5 py-1 text-xs font-bold text-emerald-950">UP</span>'
+          : '<span class="inline-flex rounded-full bg-red-500 px-2.5 py-1 text-xs font-bold text-white">DOWN</span>';
+        const code = target.statusCode === null ? '—' : String(target.statusCode);
+        const latency = target.latencyMs === null ? '—' : `${target.latencyMs} ms`;
+        row.innerHTML = `<td class="max-w-md break-all px-5 py-4 font-medium text-slate-100"></td><td class="px-5 py-4">${badge}</td><td class="px-5 py-4 text-slate-300">${code}</td><td class="px-5 py-4 text-slate-300">${latency}</td>`;
+        row.firstElementChild.textContent = target.url;
+        targetsBody.append(row);
+      }
+    }
+
+    async function loadTargets() {
+      try {
+        const response = await fetch(TARGETS_ENDPOINT);
+        if (!response.ok) throw new Error(`Request failed (${response.status})`);
+        renderTargets(await response.json());
+        refreshStatus.textContent = `Last updated ${new Date().toLocaleTimeString()}`;
+      } catch (error) {
+        refreshStatus.textContent = `Unable to refresh: ${error.message}`;
+      }
+    }
+
+    form.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const url = urlInput.value.trim();
+      if (!url) { showMessage('Enter a URL to monitor.', 'error'); return; }
+      try { new URL(url); } catch { showMessage('Enter a valid absolute URL, such as https://example.com.', 'error'); return; }
+      addButton.disabled = true;
+      addButton.textContent = 'Adding...';
+      formMessage.className = 'mt-3 hidden text-sm';
+      try {
+        const response = await fetch(TARGETS_ENDPOINT, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url }) });
+        if (!response.ok) { const body = await response.json().catch(() => ({})); throw new Error(body.detail || `Request failed (${response.status})`); }
+        urlInput.value = '';
+        showMessage('Target added successfully.', 'success');
+        await loadTargets();
+      } catch (error) { showMessage(error.message || 'Unable to add the target.', 'error'); }
+      finally { addButton.disabled = false; addButton.textContent = 'Add URL'; }
+    });
+
+    loadTargets();
+    setInterval(loadTargets, 10000);
+  </script>
+</body>
+</html>
